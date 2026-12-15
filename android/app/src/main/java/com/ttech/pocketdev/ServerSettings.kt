@@ -1,14 +1,16 @@
 package com.ttech.pocketdev
 
 import android.content.Context
+import android.content.SharedPreferences
 
 /**
  * 接続先の保存。
  * トークンはアプリ専用領域(MODE_PRIVATE の SharedPreferences)に置く。
  * 複数の接続先プロファイルの管理に対応。
  */
-class ServerSettings(context: Context) {
-    private val prefs = context.getSharedPreferences("pocket-dev", Context.MODE_PRIVATE)
+class ServerSettings(private val prefs: SharedPreferences) {
+
+    constructor(context: Context) : this(context.getSharedPreferences("pocket-dev", Context.MODE_PRIVATE))
 
     /** 現在アクティブな接続先を取得する（旧設定からの移行も行う） */
     fun load(): ConnectionTarget? {
@@ -28,8 +30,12 @@ class ServerSettings(context: Context) {
     fun loadAll(): List<ConnectionTarget> {
         val raw = prefs.getString(KEY_TARGETS_LIST, null)
         if (!raw.isNullOrBlank()) {
-            val list = ConnectionTarget.listFromJson(raw)
-            if (list.isNotEmpty()) return list
+            val list = ConnectionTarget.listFromJsonOrNull(raw)
+            if (list != null) {
+                if (list.isNotEmpty()) return list
+            } else {
+                prefs.edit().putString(KEY_TARGETS_CORRUPT, raw).apply()
+            }
         }
         // リストが無ければアクティブなターゲットを1件返す
         return listOfNotNull(load())
@@ -37,6 +43,8 @@ class ServerSettings(context: Context) {
 
     /** アクティブな接続先として保存し、リストにも追加/更新する */
     fun save(target: ConnectionTarget) {
+        val raw = prefs.getString(KEY_TARGETS_LIST, null)
+        val existingCorrupt = !raw.isNullOrBlank() && ConnectionTarget.listFromJsonOrNull(raw) == null
         val list = loadAll().toMutableList()
         val index = list.indexOfFirst { it.id == target.id || (it.baseUrl == target.baseUrl && it.name == target.name) }
         if (index >= 0) {
@@ -45,7 +53,9 @@ class ServerSettings(context: Context) {
             list.add(0, target)
         }
 
-        prefs.edit()
+        val editor = prefs.edit()
+        if (existingCorrupt) editor.putString(KEY_TARGETS_CORRUPT, raw)
+        editor
             .putString(KEY_ACTIVE_TARGET, target.toJson())
             .putString(KEY_TARGETS_LIST, ConnectionTarget.listToJson(list))
             // 旧コードとの互換性用
@@ -80,5 +90,6 @@ class ServerSettings(context: Context) {
         const val KEY_TOKEN = "token"
         const val KEY_ACTIVE_TARGET = "active_target_json"
         const val KEY_TARGETS_LIST = "targets_list_json"
+        const val KEY_TARGETS_CORRUPT = "targets_list_corrupt"
     }
 }

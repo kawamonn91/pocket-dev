@@ -172,9 +172,12 @@ data class ConnectionTarget(
         fun listToJson(list: List<ConnectionTarget>): String =
             jsonFormat.encodeToString(list)
 
-        fun listFromJson(json: String): List<ConnectionTarget> = runCatching {
+        fun listFromJsonOrNull(json: String): List<ConnectionTarget>? = runCatching {
             jsonFormat.decodeFromString<List<ConnectionTarget>>(json)
-        }.getOrDefault(emptyList())
+        }.getOrNull()
+
+        fun listFromJson(json: String): List<ConnectionTarget> =
+            listFromJsonOrNull(json) ?: emptyList()
 
         /**
          * 入力されたサーバーの場所を `http://host:port` の形に揃える。
