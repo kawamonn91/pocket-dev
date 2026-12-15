@@ -1,0 +1,94 @@
+# Android アプリ（android/）の CD。android/v<versionName> のタグを push すると、署名済みの APK を作り、
+# T-tech Store の検査（ttech-store の workers/scan）を通した結果を auto-publish.json として Release に置く。
+# ストアへの公開は raspi1 の auto-publish-apps.sh（ttech-store 側）が Release を見つけて行う（本番の鍵を GitHub に置かないため）。
+name: release-android
+
+on:
+  push:
+    tags: ["android/v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      # ストアに出している版の署名鍵の証明書（SHA-256。APK から誰でも読める値）
+      CERT: 2b07354ed7ae3494b961e8add38b39aa526070ee11e933a45342037cbef131ca
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: タグと versionName が合うか確かめる
+        id: v
+        run: |
+          version="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' android/app/build.gradle.kts | head -n 1)"
+          if [ "$version" != "${GITHUB_REF_NAME#android/v}" ]; then echo "::error::タグ（$GITHUB_REF_NAME）と versionName（$version）が合いません"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - name: Android SDK（compileSdk 37）の準備
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
+          [ -d "$ANDROID_HOME/platforms/android-37" ] || cp -r "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37"
+      # 鍵の束（keystore.properties・署名鍵・Google ログインの設定を tar.gz にして base64）を展開する。ログに出さない
+      - name: 署名鍵と設定を書き出す
+        env:
+          BUNDLE: ${{ secrets.SIGNING_POCKET_DEV }}
+        run: |
+          if [ -z "$BUNDLE" ]; then echo "::error::GitHub Secrets の SIGNING_POCKET_DEV がありません"; exit 1; fi
+          printf '%s' "$BUNDLE" | base64 -d | tar -xz -C android/app
+      - name: 単体テストとリリース版のビルド
+        working-directory: android
+        run: ./gradlew --console=plain --max-workers=2 testDebugUnitTest assembleRelease
+      - name: 鍵を消す
+        if: always()
+        run: rm -f android/app/keystore.properties android/app/google-oauth.properties android/app/*.jks
+      - name: 署名を確かめて、置くものを集める
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner"
+          "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt" | grep -E "certificate (DN|SHA-256)"
+          grep -qi "certificate SHA-256 digest: $CERT" "$RUNNER_TEMP/certs.txt" || { echo "::error::ストアに出している版と違う鍵で署名されています"; exit 1; }
+          mkdir dist && cp "$apk" "dist/pocket-dev-$VERSION.apk"
+          (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+      - name: APK の検査の仕組み（T-tech Store の workers/scan）を取ってくる
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kawamonn91/ttech-store
+          path: .store
+          sparse-checkout: workers/scan
+          persist-credentials: false
+      - name: 自動公開の印（検査結果・更新内容）を作る
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            import { inspect } from "./.store/workers/scan/inspect.mjs";
+            const e = process.env;
+            const apk = `pocket-dev-${e.VERSION}.apk`;
+            const inspection = await inspect(`dist/${apk}`);
+            if (inspection.error) { console.error(`::error::APK の検査に失敗しました: ${inspection.error}`); process.exit(1); }
+            const out = { app: "pocket-dev", tag: e.TAG, versionName: e.VERSION, apk, pr: null, notes: `pocket-dev ${e.VERSION}`, inspection };
+            writeFileSync("dist/auto-publish.json", JSON.stringify(out, null, 2));
+            console.log(`package=${inspection.packageName} version=${inspection.versionName} (${inspection.versionCode})`);
+          '
+      - name: Release を作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "pocket-dev アプリ $VERSION" --notes "署名済みの Android アプリ。raspi1 が T-tech Store に自動で公開する。"

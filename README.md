@@ -124,3 +124,12 @@ Google ドライブとの連携はこのサーバーでは行わない。
 
 コンテナ内で `apt install` したパッケージは、コンテナを作り直す
 （`docker compose up --build`）と消えます。常用するものは Dockerfile に追記してください。
+
+## Android アプリ（`android/`）
+
+スマホ・タブレットから pocket-dev のサーバーにつなぐアプリ（com.ttech.pocketdev）。T-tech Store で配布しています（2026-12-15 にストアのリポジトリから移した）。
+
+- ビルド: `cd android && ./gradlew :app:assembleDebug`（JDK 17・compileSdk 37）。`web/` のアセットは `./gradlew :app:syncWebAssets` でアプリに同期する
+- リリース: `android/app/build.gradle.kts` の `versionCode` を上げて PR → マージ後に `android/v<versionName>` のタグを push → `release-android.yml` が署名済み APK と検査結果を Release に置き、raspi1 が T-tech Store に自動で公開する
+- 署名鍵・Google ログインの設定は `android/app/`（Git の対象外）と `G:\マイドライブ\app\pocket-dev\`。GitHub Secrets は `SIGNING_POCKET_DEV`（`keystore.properties`・`pocket-dev.jks`・`google-oauth.properties` の tar.gz を base64）
+- 同梱の rclone は `android/app/scripts/build-rclone.sh` で作り直せる（`android-rclone.yml` が一致を確かめる）
